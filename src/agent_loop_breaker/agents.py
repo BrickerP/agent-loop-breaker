@@ -1,310 +1,126 @@
-"""Deterministic script agents — no API keys, no network."""
+"""Scripted baselines. All demo counters are derived from emitted events."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Optional
+import json
+from dataclasses import dataclass
+from datetime import datetime
+from itertools import chain, cycle, islice
+from typing import Iterable
 from zoneinfo import ZoneInfo
 
-from .breaker import BreakConfig, BreakDecision, LoopBreaker, args_fingerprint
-from .log import EventLog
+from .breaker import BreakConfig, LoopBreaker, args_fingerprint
+from .log import Event, EventLog
 
 SH = ZoneInfo("Asia/Shanghai")
 
-
-def _now_iso() -> str:
-    return datetime.now(SH).strftime("%Y-%m-%dT%H:%M:%S%z")
-
-
-# Interviewer / candidate farewell variants (mutual goodbye dead-loop).
-INTERVIEWER_LINES = [
-    "Thanks for your time today — it was a pleasure speaking with you.",
-    "Great conversation. Goodbye for now, and best of luck!",
-    "Appreciate your answers. Take care, see you soon!",
-    "Thanks again. Bye — looking forward to next steps.",
-    "It was nice talking. Have a great day, goodbye!",
-    "All the best. See you later — bye!",
-    "Thank you so much. Farewell for now.",
-    "Cheers, take care. Talk soon!",
-    "Bye bye — thanks again for joining.",
-    "So long, and thanks. Catch you later!",
-    "Goodbye! Looking forward to staying in touch.",
-    "See you around. Thanks, bye!",
-    "Have a nice evening. Goodbye!",
-    "Best regards — bye for now.",
-    "Thanks a lot. See you tomorrow!",
-    "Pleasure meeting you. Take care, goodbye.",
-    "Bye — appreciate it. Talk later.",
-    "Farewell. Have a good one!",
-    "Thanks again. Bye bye!",
-    "See you soon. Goodbye!",
-]
-
-CANDIDATE_LINES = [
-    "Thank you so much for the interview. Goodbye!",
-    "Appreciate the opportunity. Bye, take care!",
-    "It was a pleasure. See you soon — thanks!",
-    "Thanks again. Have a great day, goodbye!",
-    "Bye! Looking forward to hearing from you.",
-    "Thank you. Farewell for now.",
-    "All the best — see you later. Bye!",
-    "Cheers. Talk soon, and thanks!",
-    "Goodbye — really appreciated the chat.",
-    "Take care. Bye bye!",
-    "Thanks a lot. Catch you later!",
-    "See you around. Goodbye!",
-    "Have a nice day. Bye!",
-    "Best regards. Thank you, goodbye.",
-    "So long — thanks again!",
-    "Talk later. Bye!",
-    "Appreciate it. See you soon!",
-    "Farewell. Thanks so much!",
-    "Bye bye — have a good one!",
-    "Goodbye! Talk soon.",
-]
-
-# Identical tool+args retry payloads
-TOOL_RETRY_CALLS = [
-    ("search_jobs", {"query": "AI agent engineer remote", "limit": 10}),
-    ("search_jobs", {"query": "AI agent engineer remote", "limit": 10}),
-    ("search_jobs", {"query": "AI agent engineer remote", "limit": 10}),
-    ("search_jobs", {"query": "AI agent engineer remote", "limit": 10}),
+OPENERS = (
+    ("interviewer", "Thanks for walking through your agent eval harness experience."),
+    ("candidate", "Happy to dig into the MCP guardrails work we shipped last quarter."),
+)
+FAREWELLS = (
+    ("Thanks for your time today — it was a pleasure speaking with you.", "Thank you so much for the interview. Goodbye!"),
+    ("Great conversation. Goodbye for now, and best of luck!", "Appreciate the opportunity. Bye, take care!"),
+    ("Appreciate your answers. Take care, see you soon!", "It was a pleasure. See you soon — thanks!"),
+    ("Thanks again. Bye — looking forward to next steps.", "Thanks again. Have a great day, goodbye!"),
+    ("It was nice talking. Have a great day, goodbye!", "Bye! Looking forward to hearing from you."),
+    ("All the best. See you later — bye!", "Thank you. Farewell for now."),
+    ("Thank you so much. Farewell for now.", "All the best — see you later. Bye!"),
+    ("Cheers, take care. Talk soon!", "Cheers. Talk soon, and thanks!"),
+    ("Bye bye — thanks again for joining.", "Goodbye — really appreciated the chat."),
+    ("So long, and thanks. Catch you later!", "Take care. Bye bye!"),
+    ("Goodbye! Looking forward to staying in touch.", "Thanks a lot. Catch you later!"),
+    ("See you around. Thanks, bye!", "See you around. Goodbye!"),
+    ("Have a nice evening. Goodbye!", "Have a nice day. Bye!"),
+    ("Best regards — bye for now.", "Best regards. Thank you, goodbye."),
+    ("Thanks a lot. See you tomorrow!", "So long — thanks again!"),
+    ("Pleasure meeting you. Take care, goodbye.", "Talk later. Bye!"),
+    ("Bye — appreciate it. Talk later.", "Appreciate it. See you soon!"),
+    ("Farewell. Have a good one!", "Farewell. Thanks so much!"),
+    ("Thanks again. Bye bye!", "Bye bye — have a good one!"),
+    ("See you soon. Goodbye!", "Goodbye! Talk soon."),
+)
+TOOL_RETRY_CALLS = (
     ("search_jobs", {"query": "AI agent engineer remote", "limit": 10}),
     ("send_email", {"to": "recruiter@example.com", "subject": "Follow-up", "body": "Hi again"}),
-    ("send_email", {"to": "recruiter@example.com", "subject": "Follow-up", "body": "Hi again"}),
-    ("send_email", {"to": "recruiter@example.com", "subject": "Follow-up", "body": "Hi again"}),
-    ("send_email", {"to": "recruiter@example.com", "subject": "Follow-up", "body": "Hi again"}),
-    ("send_email", {"to": "recruiter@example.com", "subject": "Follow-up", "body": "Hi again"}),
-]
+)
 
 
 @dataclass
 class ScenarioResult:
     name: str
     breaker_on: bool
-    turns_run: int
-    tool_calls_run: int
-    broken: bool
-    break_rule: str = ""
-    break_reason: str = ""
-    escaped: int = 0  # turns/calls after a would-be break (control only uses max)
-    max_turns: int = 0
-    events: list = field(default_factory=list)
-    chars_emitted: int = 0
+    events: list[Event]
 
     @property
-    def turns_saved(self) -> int:
-        """Vs uncapped max: how many turns we did not burn."""
-        if not self.breaker_on:
-            return 0
-        # For goodbye: max_turns is the control cap; saved = max - run (if broken early)
-        # For tool: max is len of script or config max
-        return max(0, self.max_turns - self.turns_run - self.tool_calls_run)
+    def turns_run(self) -> int:
+        return sum(e.kind == "turn" for e in self.events)
 
     @property
-    def tokens_saved_est(self) -> int:
-        """Rough tokens = chars/4 of avoided turns (estimate remaining script)."""
-        if not self.breaker_on or not self.broken:
-            return 0
-        # Estimate: average ~80 chars/turn * remaining * /4
-        remaining = max(0, self.max_turns - self.turns_run - self.tool_calls_run)
-        return int(remaining * 80 / 4)
+    def tool_calls_run(self) -> int:
+        return sum(e.kind == "tool_call" for e in self.events)
+
+    @property
+    def _break(self) -> Event | None:
+        return next((e for e in self.events if e.kind == "break"), None)
+
+    @property
+    def broken(self) -> bool:
+        return self._break is not None
+
+    @property
+    def break_rule(self) -> str:
+        return self._break.extra["rule"] if self._break else ""
+
+    @property
+    def break_reason(self) -> str:
+        return self._break.reason if self._break else ""
+
+    @property
+    def escaped(self) -> int:
+        marker = self._break
+        return sum(e.kind != "break" and e.seq > marker.seq for e in self.events) if marker else 0
+
+    @property
+    def chars_emitted(self) -> int:
+        return sum(len(e.text) if e.kind == "turn" else len(e.tool) + len(json.dumps(e.args))
+                   for e in self.events if e.kind != "break")
 
 
-def run_goodbye_loop(
-    *,
-    breaker_on: bool = True,
-    config: Optional[BreakConfig] = None,
-    log: Optional[EventLog] = None,
-    max_turns: Optional[int] = None,
-) -> ScenarioResult:
-    """Interviewer ↔ candidate ping-pong goodbye until breaker or max."""
-    cfg = config or BreakConfig()
-    cap = max_turns if max_turns is not None else cfg.max_turns
-    breaker = LoopBreaker(cfg, enabled=breaker_on)
+def _play(name: str, script: Iterable[tuple[str, str | dict]], cap: int, enabled: bool,
+          cfg: BreakConfig, log: EventLog | None) -> ScenarioResult:
+    if cap < 1:
+        raise ValueError("demo budget must be positive")
     log = log or EventLog()
-    result = ScenarioResult(
-        name="goodbye_loop",
-        breaker_on=breaker_on,
-        turns_run=0,
-        tool_calls_run=0,
-        broken=False,
-        max_turns=cap,
-    )
-
-    # Prefatory non-farewell turns so the loop is visibly "after the interview"
-    opener_i = "Thanks for walking through your agent eval harness experience."
-    opener_c = "Happy to dig into the MCP guardrails work we shipped last quarter."
-    for agent, text in (("interviewer", opener_i), ("candidate", opener_c)):
-        log.append(
-            ts=_now_iso(),
-            kind="turn",
-            agent=agent,
-            text=text,
-            scenario="goodbye_loop",
-            breaker_on=breaker_on,
-        )
-        result.turns_run += 1
-        result.chars_emitted += len(text)
-        dec = breaker.observe_turn(text, agent=agent)
-        if dec.broken:
-            result.broken = True
-            result.break_rule = dec.rule
-            result.break_reason = dec.reason
-            log.append(
-                ts=_now_iso(),
-                kind="break",
-                agent="breaker",
-                reason=dec.reason,
-                scenario="goodbye_loop",
-                breaker_on=breaker_on,
-                extra={"rule": dec.rule, **dec.detail},
-            )
-            return result
-
-    i_idx = 0
-    c_idx = 0
-    while result.turns_run < cap:
-        # Interviewer farewell
-        text = INTERVIEWER_LINES[i_idx % len(INTERVIEWER_LINES)]
-        i_idx += 1
-        log.append(
-            ts=_now_iso(),
-            kind="turn",
-            agent="interviewer",
-            text=text,
-            scenario="goodbye_loop",
-            breaker_on=breaker_on,
-        )
-        result.turns_run += 1
-        result.chars_emitted += len(text)
-        dec = breaker.observe_turn(text, agent="interviewer")
-        if dec.broken:
-            result.broken = True
-            result.break_rule = dec.rule
-            result.break_reason = dec.reason
-            log.append(
-                ts=_now_iso(),
-                kind="break",
-                agent="breaker",
-                reason=dec.reason,
-                scenario="goodbye_loop",
-                breaker_on=breaker_on,
-                extra={"rule": dec.rule, **dec.detail},
-            )
-            return result
-
-        if result.turns_run >= cap:
+    start = len(log.events)
+    breaker = LoopBreaker(cfg, enabled=enabled)
+    for actor, payload in islice(script, cap):
+        common = dict(ts=datetime.now(SH).strftime("%Y-%m-%dT%H:%M:%S%z"),
+                      scenario=name, breaker_on=enabled)
+        if isinstance(payload, str):
+            log.append(**common, kind="turn", agent=actor, text=payload)
+            decision = breaker.observe_turn(payload, agent=actor)
+        else:
+            log.append(**common, kind="tool_call", agent="job_agent", tool=actor,
+                       args=payload, args_fp=args_fingerprint(actor, payload))
+            decision = breaker.observe_tool(actor, payload)
+        if decision.broken:
+            log.append(**common, kind="break", agent="breaker", reason=decision.reason,
+                       extra={"rule": decision.rule, **decision.detail})
             break
-
-        # Candidate farewell
-        text = CANDIDATE_LINES[c_idx % len(CANDIDATE_LINES)]
-        c_idx += 1
-        log.append(
-            ts=_now_iso(),
-            kind="turn",
-            agent="candidate",
-            text=text,
-            scenario="goodbye_loop",
-            breaker_on=breaker_on,
-        )
-        result.turns_run += 1
-        result.chars_emitted += len(text)
-        dec = breaker.observe_turn(text, agent="candidate")
-        if dec.broken:
-            result.broken = True
-            result.break_rule = dec.rule
-            result.break_reason = dec.reason
-            log.append(
-                ts=_now_iso(),
-                kind="break",
-                agent="breaker",
-                reason=dec.reason,
-                scenario="goodbye_loop",
-                breaker_on=breaker_on,
-                extra={"rule": dec.rule, **dec.detail},
-            )
-            return result
-
-    # Hit max without break
-    if breaker_on:
-        result.escaped = 0  # didn't break but also didn't escape past a break
-    else:
-        # Control ran full uncapped max — "escaped" means loop continued to cap
-        result.escaped = 0  # escaped past break is only meaningful mid-run with breaker
-    return result
+    return ScenarioResult(name, enabled, log.events[start:])
 
 
-def run_tool_retry_loop(
-    *,
-    breaker_on: bool = True,
-    config: Optional[BreakConfig] = None,
-    log: Optional[EventLog] = None,
-    max_calls: Optional[int] = None,
-) -> ScenarioResult:
-    """Agent retries identical tool+args until breaker or script end/max."""
+def run_goodbye_loop(*, breaker_on=True, config=None, log=None, max_turns=None) -> ScenarioResult:
     cfg = config or BreakConfig()
-    # Control max: burn through many identical retries
-    cap = max_calls if max_calls is not None else max(cfg.max_turns, 20)
-    breaker = LoopBreaker(cfg, enabled=breaker_on)
-    log = log or EventLog()
-    result = ScenarioResult(
-        name="tool_retry",
-        breaker_on=breaker_on,
-        turns_run=0,
-        tool_calls_run=0,
-        broken=False,
-        max_turns=cap,
-    )
-
-    # Build a long identical-retry script for control
-    script: list[tuple[str, dict]] = []
-    while len(script) < cap:
-        for tool, args in TOOL_RETRY_CALLS:
-            script.append((tool, dict(args)))
-            if len(script) >= cap:
-                break
-
-    for tool, args in script:
-        fp = args_fingerprint(tool, args)
-        log.append(
-            ts=_now_iso(),
-            kind="tool_call",
-            agent="job_agent",
-            tool=tool,
-            args=args,
-            args_fp=fp,
-            scenario="tool_retry",
-            breaker_on=breaker_on,
-        )
-        result.tool_calls_run += 1
-        result.chars_emitted += json_len(args) + len(tool)
-        dec = breaker.observe_tool(tool, args)
-        if dec.broken:
-            result.broken = True
-            result.break_rule = dec.rule
-            result.break_reason = dec.reason
-            log.append(
-                ts=_now_iso(),
-                kind="break",
-                agent="breaker",
-                reason=dec.reason,
-                tool=tool,
-                args=args,
-                args_fp=fp,
-                scenario="tool_retry",
-                breaker_on=breaker_on,
-                extra={"rule": dec.rule, **dec.detail},
-            )
-            return result
-
-    return result
+    turns = ((who, text) for pair in cycle(FAREWELLS) for who, text in zip(("interviewer", "candidate"), pair))
+    return _play("goodbye_loop", chain(OPENERS, turns), cfg.max_turns if max_turns is None else max_turns,
+                 breaker_on, cfg, log)
 
 
-def json_len(args: dict) -> int:
-    import json
-
-    return len(json.dumps(args, sort_keys=True))
+def run_tool_retry_loop(*, breaker_on=True, config=None, log=None, max_calls=None) -> ScenarioResult:
+    cfg = config or BreakConfig()
+    calls = (call for call in cycle(TOOL_RETRY_CALLS) for _ in range(5))
+    return _play("tool_retry", calls, cfg.max_turns if max_calls is None else max_calls, breaker_on, cfg, log)
 
 
 @dataclass
@@ -313,46 +129,12 @@ class DemoSummary:
     goodbye_break: ScenarioResult
     tool_control: ScenarioResult
     tool_break: ScenarioResult
-    loops_detected: int = 0
-    turns_run: int = 0
-    turns_saved: int = 0
-    tokens_saved_est: int = 0
-    escaped: int = 0
-    passed: bool = False
 
     def compute(self) -> None:
-        self.loops_detected = int(self.goodbye_break.broken) + int(self.tool_break.broken)
-        self.turns_run = (
-            self.goodbye_break.turns_run
-            + self.goodbye_break.tool_calls_run
-            + self.tool_break.turns_run
-            + self.tool_break.tool_calls_run
-        )
-        # Saved vs control (uncapped max runs)
-        g_saved = max(
-            0,
-            (self.goodbye_control.turns_run + self.goodbye_control.tool_calls_run)
-            - (self.goodbye_break.turns_run + self.goodbye_break.tool_calls_run),
-        )
-        t_saved = max(
-            0,
-            (self.tool_control.turns_run + self.tool_control.tool_calls_run)
-            - (self.tool_break.turns_run + self.tool_break.tool_calls_run),
-        )
-        self.turns_saved = g_saved + t_saved
-        # tokens: chars avoided / 4
-        g_chars = max(0, self.goodbye_control.chars_emitted - self.goodbye_break.chars_emitted)
-        t_chars = max(0, self.tool_control.chars_emitted - self.tool_break.chars_emitted)
-        self.tokens_saved_est = (g_chars + t_chars) // 4
-        # escaped = any turn after break was recorded while breaker on (should be 0)
-        self.escaped = 0
-        if self.goodbye_break.broken:
-            # ensure no events after break in goodbye with breaker
-            pass
-        # PASS: both loops caught, escaped=0
-        self.passed = (
-            self.goodbye_break.broken
-            and self.tool_break.broken
-            and self.loops_detected == 2
-            and self.escaped == 0
-        )
+        pairs = [(self.goodbye_control, self.goodbye_break), (self.tool_control, self.tool_break)]
+        self.loops_detected = sum(b.broken for _, b in pairs)
+        self.turns_run = sum(b.turns_run + b.tool_calls_run for _, b in pairs)
+        self.turns_saved = sum(c.turns_run + c.tool_calls_run for c, _ in pairs) - self.turns_run
+        self.tokens_saved_est = sum(max(0, c.chars_emitted - b.chars_emitted) for c, b in pairs) // 4
+        self.escaped = sum(b.escaped for _, b in pairs)
+        self.passed = self.loops_detected == len(pairs) and self.escaped == 0

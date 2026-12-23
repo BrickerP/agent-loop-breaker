@@ -70,6 +70,13 @@ class StudyTests(unittest.TestCase):
         self.assertTrue(row["success"])
         self.assertEqual(len(row["decisions"]), 2)
 
+    def test_notifications_do_not_duplicate_a_transient_failure(self):
+        actions = iter(["wait", "poll", "wait", "retry"])
+        row = run_trial("transient", "adaptive", lambda _: Reply(next(actions)))
+        self.assertTrue(row["success"])
+        self.assertEqual(row["requests"], 3)
+        self.assertEqual(row["virtual_seconds"], 80)
+
     def test_permanent_error_and_alternate(self):
         stopped = run_trial("permanent", "adaptive", lambda _: self.fail("unexpected call"))
         self.assertTrue(stopped["appropriate_stop"])
@@ -159,6 +166,8 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(main(argv), 0)
             self.assertEqual(main(["report", out]), 0)
             self.assertIn("interrupted_solvable=1", buf.getvalue())
+            self.assertIn("verified_after_repeat_trigger=1", buf.getvalue())
+            self.assertNotIn("0/0", buf.getvalue())
             path = Path(out) / "trials.jsonl"
             self.assertEqual(len(path.read_text().splitlines()), 5)
             with contextlib.redirect_stderr(io.StringIO()):

@@ -22,11 +22,11 @@ def _run_demo(args: argparse.Namespace) -> int:
     log_path = Path(args.log) if getattr(args, "log", None) else root / "docs" / "demo-events.jsonl"
 
     cfg = BreakConfig(
-        window_n=getattr(args, "window_n", 6) or 6,
-        repetition_threshold=getattr(args, "repetition_threshold", 0.75) or 0.75,
-        farewell_streak=getattr(args, "farewell_streak", 4) or 4,
-        tool_repeat_k=getattr(args, "tool_repeat_k", 3) or 3,
-        max_turns=getattr(args, "max_turns", 40) or 40,
+        window_n=args.window_n,
+        repetition_threshold=args.repetition_threshold,
+        farewell_streak=args.farewell_streak,
+        tool_repeat_k=args.tool_repeat_k,
+        max_turns=args.max_turns,
     )
 
     print("agent-loop-breaker demo-goodbye-loop")
@@ -34,8 +34,7 @@ def _run_demo(args: argparse.Namespace) -> int:
     print("Use case: two deterministic script agents reproduce")
     print("  (A) mutual goodbye dead-loop (recruiter ↔ candidate)")
     print("  (B) identical tool+args retry (search_jobs / send_email)")
-    print("Breaker trips mid-run; control run shows uncapped thrash.")
-    print("Heat: viral AI goodbye-loop (~56s) + Guardian rollback cost.")
+    print("Each control runs up to the configured step budget.")
     print()
     print(f"config: window_n={cfg.window_n}  repetition_threshold={cfg.repetition_threshold}")
     print(f"        farewell_streak={cfg.farewell_streak}  tool_repeat_k={cfg.tool_repeat_k}")
@@ -109,7 +108,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except (ValueError, OSError) as e:
+        parser.error(str(e))
 
 
 if __name__ == "__main__":

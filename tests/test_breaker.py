@@ -87,6 +87,18 @@ class TestBreakerRules(unittest.TestCase):
 
 
 class TestScenarios(unittest.TestCase):
+    def test_one_turn_budget_and_events_after_break(self):
+        self.assertEqual(run_goodbye_loop(max_turns=1).turns_run, 1)
+        from agent_loop_breaker.log import Event
+        observed = run_tool_retry_loop()
+        observed.events.append(Event(seq=100, ts="", kind="tool_call"))
+        self.assertEqual(observed.escaped, 1)
+
+    def test_invalid_budgets(self):
+        for kw in ({"max_turns": 0}, {"tool_repeat_k": -1}, {"repetition_threshold": 1.1}):
+            with self.assertRaises(ValueError):
+                BreakConfig(**kw)
+
     def test_goodbye_breaks_mid_run(self):
         cfg = BreakConfig(max_turns=40, farewell_streak=4, window_n=6, repetition_threshold=0.75)
         ctrl = run_goodbye_loop(breaker_on=False, config=cfg)

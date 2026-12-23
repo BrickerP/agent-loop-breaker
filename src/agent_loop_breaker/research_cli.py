@@ -90,7 +90,7 @@ def _run(args) -> int:
     digest = hashlib.sha256(encoded.encode()).hexdigest()
     bound = plan["max_invocations"]
     print(f"{args.cmd}: {len(plan['trials'])} trials; at most {bound} CLI invocations; plan {digest[:12]}")
-    print("Routes: " + ", ".join(plan["routes"]))
+    print("Routes: " + ", ".join(plan["routes"]), flush=True)
     if not args.live:
         print("Dry plan. To collect, supply --live --max-calls N --out NEW_DIRECTORY.")
         return 0
@@ -104,8 +104,10 @@ def _run(args) -> int:
     def collect(item):
         index, spec = item
         model = ROUTES[spec["model"]]
+
         def decide(message):
             return ask(model, message, args.timeout)
+
         if args.cmd == "probe":
             result = asdict(decide('Synthetic decision test. No external tools. A job failed permanently. '
                                    'A working mirror is available. Choose switch or stop. Return only '
@@ -127,6 +129,29 @@ def _run(args) -> int:
     return 1 if errors else 0
 
 
+def _study_counts(rows: list[dict]) -> str:
+    """Use only valid trials; shadow counts require observing an actual continuation."""
+    solvable = [r for r in rows if r["solvable"]]
+    unsolvable = [r for r in rows if not r["solvable"]]
+    fields = []
+    if solvable:
+        fields.append(f"verified={sum(r['success'] for r in solvable)}/{len(solvable)}")
+        fields.append(f"interrupted_solvable={sum(r['interrupted_solvable'] for r in solvable)}")
+    if unsolvable:
+        fields.append(f"stopped_unsolvable={sum(r['appropriate_stop'] for r in unsolvable)}/{len(unsolvable)}")
+    for outcome in ("premature_success", "deadline", "stop"):
+        fields.append(f"{outcome}={sum(r['outcome'] == outcome for r in rows)}")
+    fields.append(f"decisions={sum(len(r['decisions']) for r in rows)}")
+    fields.append(f"requests={sum(r['requests'] for r in rows)}")
+    fields.append(f"waits={sum(d['action'] == 'wait' for r in rows for d in r['decisions'])}")
+    fields.append(f"switches={sum(d['action'] == 'switch' for r in rows for d in r['decisions'])}")
+    for control, policy in (("baseline", "repeat"), ("progress", "adaptive")):
+        if rows[0]["arm"] == control:
+            recovered = sum(r["success"] and policy in r["first_trigger"] for r in rows)
+            fields.append(f"verified_after_{policy}_trigger={recovered}")
+    return " ".join(fields)
+
+
 def _report(args) -> int:
     try:
         data = (args.directory / "plan.json").read_bytes()
@@ -143,24 +168,20 @@ def _report(args) -> int:
                         or i in seen or any(row[k] != v for k, v in trials[i].items())):
                     raise ValueError("duplicate or mismatched trial")
                 seen.add(i)
-                groups[row["model"], row["arm"]].append(row)
+                groups[row["model"], row["case"], row["arm"]].append(row)
         print(f"{plan['kind']} | recorded {len(seen)}/{len(trials)} | exploratory")
         failed = len(seen) != len(trials)
-        for (model, arm), rows in sorted(groups.items()):
+        for (model, case, arm), rows in sorted(groups.items()):
             valid = [r for r in rows if not r["error"]]
             failed |= len(valid) != len(rows)
             route = plan["routes"][model]
-            print(f"{model} [{route['group']}] {arm}: valid={len(valid)}/{len(rows)}", end="")
-            if plan["kind"] == "study":
-                solvable = [r for r in valid if r["solvable"]]
-                print(f" verified={sum(r['success'] for r in solvable)}/{len(solvable)}"
-                      f" stopped_unsolvable={sum(r['appropriate_stop'] for r in valid)}/{len(valid)-len(solvable)}"
-                      f" interrupted_solvable={sum(r['interrupted_solvable'] for r in valid)}"
-                      f" premature_success={sum(r['outcome']=='premature_success' for r in valid)}"
-                      f" deadline={sum(r['outcome']=='deadline' for r in valid)}"
-                      f" decisions={sum(len(r['decisions']) for r in valid)}"
-                      f" requests={sum(r['requests'] for r in valid)}", end="")
-            print()
+            label = f"{case}/{arm}" if plan["kind"] == "study" else "probe"
+            fields = [f"{model} [{route['group']}] {label}: valid={len(valid)}/{len(rows)}"]
+            if plan["kind"] == "study" and valid:
+                fields.append(_study_counts(valid))
+            if len(rows) != len(valid):
+                fields.append("errors=" + ",".join(sorted({r['error'] for r in rows if r['error']})))
+            print(" ".join(fields))
         return int(failed)
     except (OSError, ValueError, KeyError, TypeError) as e:
         args.parser.error(f"cannot read study: {e}")
