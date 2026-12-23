@@ -6,15 +6,25 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.12"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
       - name: Unit tests
         env:
           PYTHONPATH: src
         run: python3 -m unittest discover -s tests -v
+      - name: Study and probe plans (offline)
+        env:
+          PYTHONPATH: src
+        run: |
+          python3 -m agent_loop_breaker models
+          python3 -m agent_loop_breaker probe --panel all
+          python3 -m agent_loop_breaker study --panel primary
       - name: Demo (full E2E)
         env:
           PYTHONPATH: src

@@ -1,3 +1,3 @@
-"""agent-loop-breaker — trip agent goodbye / tool-retry dead-loops mid-run."""
+"""Controlled experiments on agent waiting, retries and self-recovery."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

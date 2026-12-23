@@ -4,26 +4,53 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**RESULT: PASS — loops_detected=2 · turns_saved=69 · tokens_saved_est=935 · escaped=0**
+**When should a coding agent stop retrying?** A job at 10%, 30% and 60% can produce exactly the same three requests as a stalled job. The original detector stops both. This project lets you measure what that intervention costs and whether agents recover on their own.
 
-One command runs two deterministic script agents into a mutual-goodbye dead-loop and an identical tool+args retry, trips a configurable loop breaker mid-run, and writes an append-only event log + HTML report. Stdlib Python. Zero deps. No API keys.
+Python 3.10+, standard library only. The offline demo and tests use scripted agents. The [exploratory study](docs/protocol.md) uses real model decisions against a synthetic job service, via locally configured OpenCode and Antigravity CLIs. Each decision starts a fresh CLI session with the visible history; time inside the job service is simulated.
 
-![Demo card](docs/demo-card.png)
+## Research CLI
 
-> Built the day an AI recruiter bot and a candidate bot went viral for saying goodbye for ~56 seconds (Graham Dot Zip clip on X) — while Guardian-style write-ups keep reminding teams that agent thrash is a cleanup/rollback cost, not a cute demo. If your agents can spin on farewells or the same tool call forever, you need a breaker before the bill.
+From a checkout, inspect the registered routes and request budget offline:
 
-## What we use it for
+```sh
+export PYTHONPATH=src
+python3 -m agent_loop_breaker models
+python3 -m agent_loop_breaker probe --panel primary
+python3 -m agent_loop_breaker study --model kimi --case progress --arm baseline --arm repeat
+```
 
-We ran this on **our own simulated interview agents** (no LLM, no network):
+| Panel | Routes |
+|---|---|
+| `primary` | OpenCode: MiniMax M4, DeepSeek V4.1 Flash 1214, Kimi K3.1 Pro, ERNIE 5.5 Flash Preview, GPT‑6.3 Astra; Antigravity: Gemini Neon, Carbon, Helium and Hydrogen at Medium |
+| `gemini` | All 15 Gemini effort variants in the pinned catalog (Carbon has three; the others have four) |
+| `orchestrators` | Antigravity Orchestrator Neon and Carbon, reported separately |
+| `all` | 22 distinct CLI routes; the four Medium variants appear once |
+
+`models` shows the pinned study catalog. Check actual availability with `opencode models`, `agy models` and a probe. OpenCode needs the configured `oneapi` and `oneapi-codex` provider IDs. Kimi's ID is registered in the trial's temporary project only. Adjust [routes.py](src/agent_loop_breaker/routes.py) for other providers before making a plan. Keep authentication in the CLIs.
+
+**Live examples consume subscription quota.** `--live`, an explicit invocation cap and a new output directory are all required. Start with one route. A successful probe establishes that the route returned a valid decision; it provides no evidence about recovery.
+
+```sh
+python3 -m agent_loop_breaker probe --model neon-medium --live --max-calls 1 --out runs/check
+python3 -m agent_loop_breaker study --model neon-medium --case progress --arm baseline --arm repeat \
+  --live --max-calls 18 --out runs/progress
+python3 -m agent_loop_breaker report runs/progress
+```
+
+Each run writes `plan.json` before collection and one sanitized record per trial in `trials.jsonl`. The offline report checks plan identity, trial coordinates and duplicates. Missing or invalid trials produce a nonzero exit. A valid behavioral failure (e.g. giving up early) remains a measured outcome. Options: `--case`, `--arm` and `--model` are repeatable; `--seed` shuffles order, `--repeats` adds replicate blocks, `--workers` defaults to one, and `--timeout` bounds each CLI process in seconds. The cap counts CLI invocations; a provider may perform its own retries or bill additional requests.
+
+## Original offline demo
+
+Two scripted interview agents (no LLM, no network):
 
 | Scenario | Control (breaker OFF) | With breaker | Rule that fired |
 |---|---|---|---|
 | A · interviewer ↔ candidate goodbye ping-pong | 40 turns | **8 turns** then break | `text_repetition` (FAREWELL ratio ≥ 0.75 over window 6) |
 | B · `search_jobs` / `send_email` identical args retry | 40 calls | **3 calls** then break | `tool_args_repeat` (K=3) |
 
-Net vs uncapped control: **turns_saved=69 · tokens_saved_est=935 · escaped=0**.
+Compared with the 40-step controls: **turns_saved=69 · tokens_saved_est=935 · escaped=0**. The demo's token figure uses a character-count heuristic. Study records use provider-reported usage when available.
 
-## Try it (under 2 minutes)
+### Try it (under 2 minutes)
 
 Stdlib Python 3.10+. No install, no API keys, no network.
 
@@ -65,12 +92,6 @@ Append-only JSONL (`docs/demo-events.jsonl` in the demo): every turn / tool_call
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 ```
-
-## Positioning
-
-AI agent & backend engineer — MCP tools, guardrails, evals, billing, real-time systems.
-
-Hire: https://brickerp.github.io/hire/
 
 ## License
 

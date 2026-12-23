@@ -1,4 +1,4 @@
-"""CLI: python -m agent_loop_breaker demo | demo-goodbye-loop"""
+"""CLI for the deterministic demo and the waiting and recovery study."""
 from __future__ import annotations
 
 import argparse
@@ -9,6 +9,7 @@ from .agents import DemoSummary, run_goodbye_loop, run_tool_retry_loop
 from .breaker import BreakConfig
 from .log import EventLog
 from .report import summary_text, write_report
+from .research_cli import add_commands
 
 
 def _repo_root() -> Path:
@@ -87,9 +88,10 @@ def _run_demo(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-loop-breaker",
-        description="Trip agent goodbye / tool-retry dead-loops mid-run (stdlib, zero deps).",
+        description="Evaluate waiting, retries and recovery with controlled job simulations.",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
+    add_commands(sub)
 
     def add_demo_flags(p: argparse.ArgumentParser) -> None:
         p.add_argument("--report", default=None, help="HTML report path")
