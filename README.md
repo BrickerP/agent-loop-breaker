@@ -12,8 +12,6 @@ One command runs two deterministic script agents into a mutual-goodbye dead-loop
 
 > Built the day an AI recruiter bot and a candidate bot went viral for saying goodbye for ~56 seconds (Graham Dot Zip clip on X) — while Guardian-style write-ups keep reminding teams that agent thrash is a cleanup/rollback cost, not a cute demo. If your agents can spin on farewells or the same tool call forever, you need a breaker before the bill.
 
-> **Empirical follow-up ([Agent Progress Guard Study v2 B2](https://brickerp.github.io/agent-progress-guard-study/)):** A preregistered 641-trace study across 9 frontier models found that while `tool_args_repeat (K=3)` stops runaway tool retries, applying it blindly to **read-only status polling** prematurely killed **97.5% of healthy long-running jobs** (48.2% accuracy vs. 80.8% unguarded) and across 144,014 real coding-agent tool calls, 30% of `K ≥ 3` repeat streaks still had changing outputs. For status-polling tools, use the upgraded zero-dependency **[`ProgressGuard`](https://github.com/BrickerP/agent-progress-guard-study/tree/main/guard)** (advisory-first + progress velocity ≥ 20 pp/min + bounded ETA cap + step thinking-token cap) and explore all 641 traces in the [Interactive Policy Frontier Playground](https://brickerp.github.io/agent-progress-guard-study/#playground).
-
 ## What we use it for
 
 We ran this on **our own simulated interview agents** (no LLM, no network):
